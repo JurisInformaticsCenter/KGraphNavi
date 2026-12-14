@@ -31,6 +31,7 @@ from .topic import TopicBuilder, CommandTopicBuilder, render_topic, render_topic
 from .compare import items_from_args, choose_view, sort_items, render_compare, COMPARE_MAX
 from .explore import Explorer, render_explore
 from .textlink import render_textlink, result_json
+from .watch import (is_rerunnable, why_not_rerunnable, diff_for, render_diff, render_not_rerunnable, atom_feed)
 logger = logging.getLogger(__name__)
 
 def render_page(
@@ -237,6 +238,27 @@ def resolve_collection_request(application, path, args):
     }
 
 
+def source_uris(application, source):
+    """保存したコレクションの元のページ（/collection・/search の URL）を問い直して、今の要素の URI のリスト。
+    名前を付けて保存するときと、保存した条件の差分（kgraphnavi/watch.py。2026.11.22）で使う"""
+    parts = urlsplit(source or "")
+    if parts.path not in ("/collection", "/search"):
+        raise CollectionError(f"コレクションのページではありません: {source}")
+    args = MultiDict(parse_qsl(parts.query, keep_blank_values=True))
+    try:
+        info = resolve_collection_request(application, parts.path, args)
+    except CollectionRequestError as e:
+        raise CollectionError(e.message) from e
+    target = application.page_collection(info["page_name"], info["uri"], info["params"], info["base_collection"])
+    if target is None:
+        raise CollectionError("このページにはコレクションがありません")
+    count = target.count()
+    limit = int(application.saved_max)
+    if count > limit:
+        raise CollectionError(f"要素が {count:,} 件あり、保存できる上限（{limit:,} 件）を超えています。絞り込んでから保存してください")
+    return target.get_uris(limit=limit), info
+
+
 def render_saved_collections(items, message="", err=""):
     """保存したコレクションの一覧（まとめるフォームを兼ねる）"""
     rows = []
@@ -253,11 +275,15 @@ def render_saved_collections(items, message="", err=""):
             f'<td><a href="/collection?{escape(urlencode([("saved", name)]))}">{escape(name)}</a></td>'
             f'<td class="num">{int(item.get("count", 0)):,}</td>'
             f'<td>{escape(get_localname(item["class"])) if item.get("class") else ""}</td>'
-            f'<td>{escape(item.get("created", ""))}</td>'
+            f'<td>{escape(item.get("checked") or item.get("created", ""))}</td>'
             f'<td>{origin}</td>'
             # 要素が少なければ列に並べて比べる（2026.10.26）
             + (f'<td><a href="/compare?{escape(urlencode([("saved", name)]))}">比べる</a></td>'
-               if 2 <= int(item.get("count", 0)) <= COMPARE_MAX else '<td></td>') +
+               if 2 <= int(item.get("count", 0)) <= COMPARE_MAX else '<td></td>')
+            # 条件を問い直して差分を見る（2026.11.22）
+            + (f'<td><a href="/collections/diff?{escape(urlencode([("name", name)]))}" '
+               'title="元のページの条件を問い直して、保存したときと比べます">差分を見る</a></td>'
+               if is_rerunnable(item) else '<td></td>') +
             f'<td><button type="submit" formaction="/collections/delete" name="delete" value="{escape(name)}" '
             f'formnovalidate>消す</button></td>'
             "</tr>"
@@ -273,8 +299,8 @@ def render_saved_collections(items, message="", err=""):
     else:
         body = (
             '<form class="saved-collections" method="POST" action="/collections/merge">'
-            '<table class="saved-table"><thead><tr><th></th><th>名前</th><th>件数</th><th>クラス</th><th>保存した日時</th>'
-            '<th>元のページ／まとめ方</th><th></th><th></th></tr></thead><tbody>'
+            '<table class="saved-table"><thead><tr><th></th><th>名前</th><th>件数</th><th>クラス</th><th>保存した・確かめた日時</th>'
+            '<th>元のページ／まとめ方</th><th></th><th></th><th></th></tr></thead><tbody>'
             + "".join(rows)
             + '</tbody></table>'
             '<div class="saved-merge">選んだコレクションを '
@@ -442,21 +468,9 @@ def init_app(app):
             return error("コレクションを保存できない", "設定 saved_collections_dir を指定してください"), 404
         source = request.form.get("source", "")
         name = request.form.get("name", "")
-        parts = urlsplit(source)
         try:
             check_name(name)
-            if parts.path not in ("/collection", "/search"):
-                raise CollectionError(f"コレクションのページではありません: {source}")
-            args = MultiDict(parse_qsl(parts.query, keep_blank_values=True))
-            info = resolve_collection_request(application, parts.path, args)
-            target = application.page_collection(info["page_name"], info["uri"], info["params"], info["base_collection"])
-            if target is None:
-                raise CollectionError("このページにはコレクションがありません")
-            count = target.count()
-            limit = int(application.saved_max)
-            if count > limit:
-                raise CollectionError(f"要素が {count:,} 件あり、保存できる上限（{limit:,} 件）を超えています。絞り込んでから保存してください")
-            uris = target.get_uris(limit=limit)
+            uris, info = source_uris(application, source)
             data = store.save(name, uris, source=source, class_uri=info.get("class_uri"),
                               overwrite=bool(request.form.get("overwrite")))
         except CollectionRequestError as e:
@@ -464,6 +478,70 @@ def init_app(app):
         except CollectionError as e:
             return redirect("/collections?" + urlencode([("err", str(e))]))
         return redirect("/collections?" + urlencode([("msg", f"「{data['name']}」として {data['count']:,} 件を保存しました")]))
+
+    # 保存した条件の差分（kgraphnavi/watch.py。2026.11.22）
+    def saved_or_error(name):
+        application = current_app.extensions["application"]
+        store = application.saved_store
+        if store is None:
+            return None, (error("コレクションを保存できない", "設定 saved_collections_dir を指定してください"), 404)
+        try:
+            return store.get(name), None
+        except CollectionError as e:
+            return None, (error("保存したコレクションがない", str(e)), 404)
+
+    @app.route("/collections/diff", methods=["GET"])
+    def saved_diff() -> Response:
+        """保存したコレクションの元のページの条件を問い直して、保存したときとの差分を出す"""
+        application = current_app.extensions["application"]
+        data, failed = saved_or_error(request.args.get("name", ""))
+        if failed:
+            return failed
+        title = f"差分: {data['name']}"
+        if not is_rerunnable(data):
+            body = render_not_rerunnable(data)
+        else:
+            try:
+                diff = diff_for(application, data, lambda source: source_uris(application, source)[0])
+            except CollectionError as e:
+                return error("条件を問い直せない", str(e)), 400
+            body = render_diff(application, data, diff, request.args.get("msg", ""), request.args.get("err", ""))
+        html = make_html(body, title, navi=application.navi, libraries=[], category="_SavedCollections")
+        return Response(html, mimetype="text/html")
+
+    @app.route("/collections/refresh", methods=["POST"])
+    def saved_refresh() -> Response:
+        """条件を問い直した今の要素で保存し直す（確かめた印。差分の起点が今になる）"""
+        application = current_app.extensions["application"]
+        name = request.form.get("name", "")
+        data, failed = saved_or_error(name)
+        if failed:
+            return failed
+        if not is_rerunnable(data):
+            return error("保存し直せない", why_not_rerunnable(data)), 400
+        try:
+            diff = diff_for(application, data, lambda source: source_uris(application, source)[0])
+            saved = application.saved_store.refresh(name, diff["current"], added=len(diff["added"]),
+                                                    removed=len(diff["removed"]))
+        except CollectionError as e:
+            return redirect("/collections/diff?" + urlencode([("name", name), ("err", str(e))]))
+        return redirect("/collections/diff?" + urlencode([
+            ("name", name), ("msg", f"今の {saved['count']:,} 件で保存し直しました（新しく入った {len(diff['added']):,}・外れた {len(diff['removed']):,}）")]))
+
+    @app.route("/collections/feed", methods=["GET"])
+    def saved_feed() -> Response:
+        """新しく入った要素の Atom フィード"""
+        application = current_app.extensions["application"]
+        data, failed = saved_or_error(request.args.get("name", ""))
+        if failed:
+            return failed
+        if not is_rerunnable(data):
+            return error("フィードを作れない", why_not_rerunnable(data)), 400
+        try:
+            diff = diff_for(application, data, lambda source: source_uris(application, source)[0])
+        except CollectionError as e:
+            return error("条件を問い直せない", str(e)), 400
+        return Response(atom_feed(application, data, diff, request.host_url), mimetype="application/atom+xml")
 
     @app.route("/collections/save_uris", methods=["POST"])
     def save_selected_uris() -> Response:

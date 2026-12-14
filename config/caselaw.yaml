@@ -4,6 +4,9 @@
 -   label: rdfs:label
 # 検索では異表記（skos:altLabel。けん銃/拳銃、覚せい剤/覚醒剤、旧字・長音・送り仮名の違い。hanrei の src/termvariant.py）でも引く（2026.11.11）
 -   search_label: rdfs:label|skos:altLabel
+# 要素がデータに入った日（hanrei の src/addeddate.py の addeddate.ttl）。保存した条件の差分（/collections/diff）で、
+# 保存した後にデータに入った判例に「新しい」を付ける（kgraphnavi/watch.py。2026.11.22）
+-   date_added: caselawp:dateAdded
 -   text_search: auto
 # キーワードからトピックのコレクションを作る（/topic?q=パワーハラスメント|パワハラ。kgraphnavi/topic.py、docs/topic.md。2026.10.26）
 #   種の判例 = タームのラベルにキーワードを含む判例（| で区切るといずれか）。リンク = 中心の参照（法令・条）。
@@ -228,6 +231,7 @@
                   SELECT DISTINCT ?n ?conf WHERE {
                       $uri caselawp:id ?id . ?t a caselawo:Trial ; caselawp:id ?id .
                       { ?t caselawp:原審判例 ?t2 . BIND("原審" AS ?conf) } UNION { ?t caselawp:上訴審判例 ?t2 . BIND("上訴審" AS ?conf) }
+                      UNION { ?t caselawp:不服申立ての対象判例 ?t2 . BIND("不服申立ての対象" AS ?conf) } UNION { ?t caselawp:不服申立ての判例 ?t2 . BIND("不服申立て" AS ?conf) }
                       ?t2 caselawp:id ?id2 . ?n a caselawo:CaseLawDocument ; caselawp:id ?id2 .
                   }
             - name: doc_similar
@@ -441,6 +445,7 @@
                 collection:
                     - PrecedentChanges,判例変更（大法廷の判決と変更された判例）
                     - IssueNames,争点の名前（「損害額」「消滅時効の成否」など、同じ争点の判例を並べる）
+                    - IssueTypes,争点の型（「損害」「構成要件充足性」「進歩性」など、争点の名前をまとめた約50種）
                     - SeparateOpinions,個別意見（裁判官ごとの順位表）
                 resource:
                     - http://ds.rois.ac.jp/caselaw/resource/Topic_進歩性,トピック「特許の進歩性」
@@ -456,6 +461,7 @@
             -   title: データの品質・試作
                 describe: 元データ（PDF）の状況と、作成中の機能
                 collection:
+                    - DataUpdates,データの更新（更新ごとに入った判例。新しい判決の確かめ）
                     - PdfStatus,判決文書のPDFの状況
                     - PdfProblems,問題のあるPDF（誤りの種類・作成ツール別）
                     - KeywordCheck,判例のキーワード（論点・事案。試作）
@@ -543,28 +549,19 @@
 -   def: page
     name: CaseLawDocument
     type: http://ds.rois.ac.jp/caselaw/ontology/CaseLawDocument
-    gadget:
-        - CaseLawInfo
-        - PrecedentChange
-        - DocAxes
-        - AppealCaseLaw
-        - Keyword
-        - DocIssues
-        - DocTopics
-        - Judge
-        - SeparateOpinion
-        - Party
-        - Term
-        - Legislation
-        - RefCase
-        - DocCitesCaseLaw
-        - Punishment
-        - SentenceSummary
-        - SentencePosition
-        - CaseLawCitingThis
-        - Patent
-        - DocInfo
-        - SimilarCaseLaw
+    # 観点ごとのタブ（2026.11.26）。概要は、何の事件で結論は何か → 審級 → 今も先例か → 何を判断したか → 刑事なら刑と相場、の順。
+    # 判例変更・量刑・個別意見・特許などは多くの判例で空なので、ガジェットの hide_empty で、無いときは出さない
+    tabs:
+        - label: 概要
+          gadget: [CaseLawInfo, AppealCaseLaw, PrecedentChange, DocIssues, Punishment, SentenceSummary, SentencePosition]
+        - label: 法令・判例のつながり
+          gadget: [Legislation, RefCase, DocCitesCaseLaw, CaseLawCitingThis, SimilarCaseLaw]
+        - label: 裁判官・当事者
+          gadget: [Judge, SeparateOpinion, Party]
+        - label: 分類・語
+          gadget: [DocAxes, Keyword, DocTopics, Term, Patent]
+        - label: 文書・データ
+          gadget: [DocInfo]
 -   def: page
     name: Person
     type: http://ds.rois.ac.jp/caselaw/ontology/Person
@@ -755,6 +752,7 @@
         - In
 -   def: gadget
     name: CaseLawInfo
+    title: 判例の情報
     height: 700
     get:
         type: sparql
@@ -805,6 +803,7 @@
             }}
     show: 
         type: vtable
+        skip_empty: true    # 値の無い行は出さない（2026.11.26）
         # 属性名の列の幅（2026.10.18）
         attribute_width: 110
         columns:
@@ -868,10 +867,11 @@
               string: "HTML文書"
 -   def: gadget
     name: DocInfo
+    title: 文書の情報
     get:
         type: sparql
         src: |
-            select ?npages ?ndiv ?nspan ?nbr ?ntext ?stpat ?producer ?creator ?creationdate ?moddate where {
+            select ?npages ?ndiv ?nspan ?nbr ?ntext ?stpat ?producer ?creator ?creationdate ?moddate ?update ?updatelabel ?metamod where {
             graph <http://ds.rois.ac.jp/caselaw/> {
                 $uri caselawp:id ?id .
                 ?docid a caselawo:CaseLawDocument; caselawp:id ?id .
@@ -885,9 +885,13 @@
                 OPTIONAL {?docid caselawp:pdfCreatorTool ?creator}
                 OPTIONAL {?docid prism:creationDate ?creationdate}
                 OPTIONAL {?docid prism:modificationDate ?moddate}
+                # データに入った日・その更新・詳細メタデータが変わった日（addeddate.ttl。2026.11.22）
+                OPTIONAL {?docid caselawp:addedIn ?update . ?update rdfs:label ?updatelabel}
+                OPTIONAL {?docid caselawp:metadataModified ?metamod}
             }}
     show: 
         type: vtable
+        skip_empty: true    # 値の無い行は出さない（2026.11.26）
         # 属性名の列の幅（2026.10.18）
         attribute_width: 130
         columns:
@@ -912,6 +916,11 @@
               label: PDF作成日
             - id: moddate
               label: PDF修正日
+            - id: updatelabel
+              label: データに入った更新
+              link: update
+            - id: metamod
+              label: 詳細メタデータが変わった日
 -   def: gadget
     name: Profile
     get:
@@ -1031,15 +1040,18 @@
     get:
         type: sparql
         src: |
-            select ?clause ?label ?ci ?si ?text where {
+            # 条項のラベル（「著作権法第二条第一項」「著作権法第2条第1項」など）や番号が複数あると、同じ文が何行も出るので、
+            # 条項と文ごとに1行にまとめる（ラベルは MIN で1つ。2026.11.13）
+            select ?clause (MIN(?l) AS ?label) (MIN(?i) AS ?ci) ?si ?text where {
                 ?clause lawp:upper* $uri .
                 ?s a lawo:Sentence ;
                    lawp:clause ?clause ;
                    doco:index ?si ;
                    cnt:chars ?text .
-                OPTIONAL {?clause lawp:index ?ci}
-                OPTIONAL {?clause rdfs:label ?label . FILTER (CONTAINS(STR(?label), "第"))}
-            } order by ?ci ?clause ?si
+                OPTIONAL {?clause lawp:index ?i}
+                OPTIONAL {?clause rdfs:label ?l . FILTER (CONTAINS(STR(?l), "第"))}
+            } group by ?clause ?si ?text
+            order by ?ci ?clause ?si
             limit 300
     show:
         type: htable
@@ -1083,6 +1095,7 @@
               width: 400
 -   def: gadget
     name: Term
+    title: ターム
     get:
         type: sparql
         src: |
@@ -1392,6 +1405,7 @@
               width: 80
 -   def: gadget
     name: Keyword
+    title: キーワード（論点・事案）
     # 論点キーワード・事案キーワード（hanrei の src/keywords.py の keywords.ttl。2026.10.16 試作）。
     # 判決文書に付く。裁判・判決のページからは caselawp:id で判決文書へたどる
     get:
@@ -1420,6 +1434,7 @@
               width: 250
 -   def: gadget
     name: Legislation
+    title: 参照法令
     # 参照法令(2026.10.18)。法令・条ごとに1行。旧法令は当時の題名(lawp:historicalTitle)を先に。
     # Virtuoso では、データの文字列と問い合わせに書いた文字列を CONCAT でつなぐと文字化けする(「現行」→「ç¾è¡」)ので、
     # データの値(見出し・状態)と、問い合わせに書いた文字列だけの「注意」の列を分ける。解説のリンクもデータ(lawp:commentary)から
@@ -1491,6 +1506,7 @@
 # 以前は caselawp:punishment を裁判に直接付いたものとして探していたので、何も出なかった
 -   def: gadget
     name: Punishment
+    hide_empty: true
     title: 量刑（主文）
     get:
         type: sparql
@@ -1726,7 +1742,9 @@
               width: 100
 -   def: gadget
     name: SentenceSummary
-    title: 量刑のまとめ（量刑の種類は被告人が複数なら最も重いもの。上訴を棄却した判決では、刑を言い渡した原審のもの）
+    title: 量刑のまとめ
+    note: 量刑の種類は、被告人が複数なら最も重いもの。上訴を棄却した判決では、刑を言い渡した原審のもの
+    hide_empty: true
     get:
         type: sparql
         src: |
@@ -1787,7 +1805,9 @@
               width: 100
 -   def: gadget
     name: SentencePosition
-    title: 同じ罪名の判決（実刑・刑期の分かるもの。上訴審で破棄されたものを除く）の中での刑期
+    title: 同じ罪名の判決の中での刑期
+    note: 実刑で刑期の分かるもの（上訴審で破棄されたものを除く）と比べる。罪名が複数の判決（併合罪など）も入るので、目安として見る
+    hide_empty: true
     # 罪名ごとに、件数・この判決より短い／同じ／長い件数・最短・平均・最長。罪名が複数の判決（併合罪など）も入るので、目安として見る
     get:
         type: sparql
@@ -1844,7 +1864,9 @@
 # 大法廷の判決の「…判例は、これを変更すべきものと認める」などの文と、変更された判例（データ中の判例に照合できたもの）
 -   def: gadget
     name: PrecedentChange
-    title: 判例変更（この判決が変更した判例・この判例を変更した判決）
+    title: 判例変更
+    note: この判決が変更した判例と、この判例を変更した判決
+    hide_empty: true
     get:
         type: sparql
         src: |
@@ -2102,7 +2124,8 @@
               width: 80
 -   def: gadget
     name: DocAxes
-    title: 分類（分野＝何についての事件か、法的論点＝何が争われたか、手続・審級＝どの手続で判断されたか）
+    title: 分類
+    note: 分野＝何についての事件か、法的論点＝何が争われたか、手続・審級＝どの手続で判断されたか
     get:
         type: sparql
         src: |
@@ -2256,6 +2279,7 @@
         - CaseLawWithThisProcedure
 -   def: gadget
     name: RefCase
+    title: 参照している事件
     # 本文で参照している事件(refcase.ttl の caselawp:refcase)。裁判所が分かれば事件(caselawo:Case)、分からなければ事件番号(caselawo:CaseNumber)。
     # データ中の判例に照合できたもの(caselawp:citedcaselaw)はその判例へもリンクする(2026.10.18)
     get:
@@ -2293,6 +2317,8 @@
               width: 300
 -   def: gadget
     name: Patent
+    title: 特許
+    hide_empty: true
     get:
         type: sparql
         src: |
@@ -2853,6 +2879,7 @@
               width: 300
 -   def: gadget
     name: SimilarCaseLaw
+    title: 類似判例
     # 類似判例（src/embed.py --task ttl の similar.ttl。中労委と hanrei）。裁判・判決・判決文書のページから caselawp:id でたどる
     # 共通点: 中労委は共通の判示事項、hanreiは共通の参照判例(caselawp:sharedCitedCaseLaw)と参照法令の条(caselawp:sharedRefLaw)、
     # 共通のキーワード(caselawp:sharedKeyword。2026.10.17)
@@ -2907,12 +2934,15 @@
               width: 200
 -   def: gadget
     name: AppealCaseLaw
+    title: 原審・上訴審
+    hide_empty: true
     # 「審級を並べて比べる」: この判例と一覧の判例（?doc）を /compare で列に並べる（2026.10.26）
     compare:
         var: doc
         label: 審級を並べて比べる
     # 上訴審・原審の判例（hanrei の src/appealttl.py の appeal.ttl。2026.10.14）。裁判・判決・判決文書のページから caselawp:id で審理(T)へたどり、
     # caselawp:原審判例（上訴審→原審）・caselawp:上訴審判例（原審→上訴審）を2段までたどる（地裁→高裁→最高裁）
+    # 判決訂正の申立・再審など同じ裁判所への不服申立ては caselawp:不服申立ての対象判例・不服申立ての判例（1段。2026.12.12）
     get:
         type: sparql
         src: |
@@ -2928,6 +2958,10 @@
                     ?t caselawp:上訴審判例 ?t2 . BIND("上訴審" AS ?kind)
                 } UNION {
                     ?t caselawp:上訴審判例/caselawp:上訴審判例 ?t2 . BIND("上訴審の上訴審" AS ?kind)
+                } UNION {
+                    ?t caselawp:不服申立ての対象判例 ?t2 . BIND("不服申立ての対象" AS ?kind)
+                } UNION {
+                    ?t caselawp:不服申立ての判例 ?t2 . BIND("不服申立て" AS ?kind)
                 }
                 ?t2 caselawp:id ?id2 .
                 OPTIONAL {?t2 caselawp:court ?court}
@@ -3055,6 +3089,7 @@
               width: 300
 -   def: gadget
     name: Judge
+    title: 裁判官
     get:
         type: sparql
         src: |
@@ -3084,6 +3119,8 @@
               display: localname
 -   def: gadget
     name: SeparateOpinion
+    title: 個別意見
+    hide_empty: true
     # 裁判官の個別意見(opinion.ttl。src/opinion.py。2026.10.19)。意見を述べた裁判官と同調した裁判官
     get:
         type: sparql
@@ -3254,13 +3291,15 @@
     get:
         type: sparql
         src: |
-            SELECT ?doc ?dlabel ?date ?no ?outcome ?otext WHERE {
+            SELECT ?doc ?dlabel ?date ?no ?outcome ?favors ?otext ?reason WHERE {
             graph <http://ds.rois.ac.jp/caselaw/> {
                 ?issue caselawp:issueName $uri ; caselawp:issueOf ?doc .
                 ?doc rdfs:label ?dlabel .
                 OPTIONAL { ?issue caselawp:issueNo ?no }
                 OPTIONAL { ?issue caselawp:issueOutcome ?o . ?o rdfs:label ?outcome }
                 OPTIONAL { ?issue caselawp:issueOutcomeText ?otext }
+                OPTIONAL { ?issue caselawp:issueFavors ?fv . ?fv rdfs:label ?favors }   # 結論が有利な側（2026.12.14）
+                OPTIONAL { ?issue caselawp:issueReason ?reason }
                 OPTIONAL { ?doc caselawp:id ?id . ?j a caselawo:Judgment ; caselawp:id ?id ; caselawp:judgmentdate ?date }
             }} ORDER BY DESC(?date)
     show:
@@ -3283,10 +3322,18 @@
               type: literal
               label: 結論（推定）
               width: 90
+            - id: favors
+              type: literal
+              label: 有利な側
+              width: 80
             - id: otext
               type: literal
               label: 結論の文
-              width: 400
+              width: 360
+            - id: reason
+              type: literal
+              label: 理由（規則で選んだ文）
+              width: 360
 -   def: page
     name: IssueNames
     type: collection
@@ -3319,19 +3366,128 @@
               label: 判例
               display: number
               width: 80
+# ---- 争点の型（争点の名前より粗いまとまり。hanrei の src/issuetype.py・src/issues.py の issues.ttl。2026.12.14）----
+-   def: page
+    name: IssueType
+    type: http://ds.rois.ac.jp/caselaw/ontology/IssueType
+    gadget:
+        - IssueTypeNames
+        - IssueTypeCases
+-   def: gadget
+    name: IssueTypeNames
+    title: この型の争点の名前（判例の多い順）
+    get:
+        type: sparql
+        src: |
+            SELECT ?nm ?label ?n WHERE {
+            graph <http://ds.rois.ac.jp/caselaw/> {
+                ?nm a caselawo:IssueName ; caselawp:issueType $uri ; rdfs:label ?label .
+                OPTIONAL { ?nm caselawp:issueCount ?n }
+            }} ORDER BY DESC(?n) ?label LIMIT 200
+    show:
+        type: htable
+        columns:
+            - id: nm
+              type: link
+              string: "?label"
+              label: 争点の名前
+              width: 360
+            - id: n
+              type: literal
+              label: 判例
+              display: number
+              width: 80
+-   def: gadget
+    name: IssueTypeCases
+    title: この型の争点のある判例（新しい順に500件まで。結論は規則で推定したもの）
+    get:
+        type: sparql
+        src: |
+            SELECT ?doc ?dlabel ?date ?ilabel ?outcome ?favors ?otext WHERE {
+            graph <http://ds.rois.ac.jp/caselaw/> {
+                ?issue caselawp:issueType $uri ; caselawp:issueOf ?doc ; rdfs:label ?ilabel .
+                ?doc rdfs:label ?dlabel .
+                OPTIONAL { ?issue caselawp:issueOutcome ?o . ?o rdfs:label ?outcome }
+                OPTIONAL { ?issue caselawp:issueFavors ?fv . ?fv rdfs:label ?favors }
+                OPTIONAL { ?issue caselawp:issueOutcomeText ?otext }
+                OPTIONAL { ?doc caselawp:id ?id . ?j a caselawo:Judgment ; caselawp:id ?id ; caselawp:judgmentdate ?date }
+            }} ORDER BY DESC(?date) LIMIT 500
+    show:
+        type: htable
+        columns:
+            - id: doc
+              type: link
+              string: "?dlabel"
+              label: 判例
+              width: 300
+            - id: date
+              type: literal
+              label: 判決日
+              width: 100
+            - id: ilabel
+              type: literal
+              label: 争点
+              width: 280
+            - id: outcome
+              type: literal
+              label: 結論（推定）
+              width: 90
+            - id: favors
+              type: literal
+              label: 有利な側
+              width: 80
+            - id: otext
+              type: literal
+              label: 結論の文
+              width: 360
+-   def: page
+    name: IssueTypes
+    type: collection
+    class: caselawo:IssueType
+    tabs:
+        - label: 一覧
+          gadget:
+            - IssueTypeList
+-   def: gadget
+    name: IssueTypeList
+    title: 争点の型（判例の多い順）
+    get:
+        type: sparql
+        src: |
+            SELECT ?entity ?label ?n WHERE {
+              $collection
+              ?entity rdfs:label ?label .
+              OPTIONAL { ?entity caselawp:issueCount ?n }
+            } ORDER BY DESC(?n) ?label
+    show:
+        type: htable
+        columns:
+            - id: entity
+              type: link
+              string: "?label"
+              label: 争点の型
+              width: 360
+            - id: n
+              type: literal
+              label: 判例
+              display: number
+              width: 80
 -   def: gadget
     name: DocIssues
+    title: 争点と結論
+    note: 判断の有無、本文の判断の箇所、結論、理由と規範、その争点に特有の語。理由と規範は判断の文を規則で選んだもの。結論は判断の最後の方の言い回しから推定したもので、取消事由はよく当たるが、ほかの争点は結論の文と一緒に見る
+    hide_empty: true
     # 判決文書に付く。裁判・判決のページからは caselawp:id で判決文書へたどる（Keyword と同じ）。
     # 本文へ = その争点を判断した最初の段落へ飛ぶリンク（テキストフラグメント #:~:text=。hanrei の src/issues.py）
-    title: 争点（判断の有無、本文の判断の箇所、結論、その争点に特有の語。結論は判断の最後の方の言い回しから推定したもので、取消事由はよく当たるが、ほかの争点は結論の文と一緒に見る）
     get:
         type: sparql
         src: |
             # 1行 = 争点 × 特有の語（表示は group_by: issue で争点ごとに1行にまとめ、語はタームのページへのリンクにする。2026.10.23）
-            SELECT ?issue ?no ?label ?iname ?headnote ?judged ?jump ?outcome ?otext ?t ?tu WHERE {
+            SELECT ?issue ?no ?label ?iname ?headnote ?judged ?jump ?outcome ?otext ?norm ?reason ?t ?tu WHERE {
             {
             SELECT ?issue ?label (SAMPLE(?n0) AS ?no) (SAMPLE(?nm) AS ?iname) (SAMPLE(?j) AS ?judged) (SAMPLE(?link) AS ?jump)
-                   (SAMPLE(?o2) AS ?outcome) (SAMPLE(?ot) AS ?otext) (SAMPLE(?hn) AS ?headnote) WHERE {
+                   (SAMPLE(?o2) AS ?outcome) (SAMPLE(?ot) AS ?otext) (SAMPLE(?hn) AS ?headnote)
+                   (SAMPLE(?nr) AS ?norm) (SAMPLE(?rs) AS ?reason) WHERE {
             graph <http://ds.rois.ac.jp/caselaw/> {
                 $uri caselawp:id ?id .
                 ?docid a caselawo:CaseLawDocument ; caselawp:id ?id ; caselawp:year ?year ; caselawp:issue ?issue .
@@ -3348,6 +3504,8 @@
                 BIND(IF(BOUND(?ol), CONCAT(STR(?ol), IF(BOUND(?osrc), CONCAT(" (", STR(?osrc), ")"), "")), ?unbound) AS ?o2)
                 OPTIONAL { ?issue caselawp:issueOutcomeText ?ot }
                 OPTIONAL { ?issue caselawp:issueHeadnote ?hn }   # 最高裁の判決: 判示事項の項目（2026.10.23）
+                OPTIONAL { ?issue caselawp:issueNorm ?nr }       # 規範・理由（判断の文を規則で選んだもの。hanrei の src/issuereason.py。2026.11.13）
+                OPTIONAL { ?issue caselawp:issueReason ?rs }
             }} GROUP BY ?issue ?label
             }
             OPTIONAL { graph <http://ds.rois.ac.jp/caselaw/> { ?issue caselawp:issueTerm ?t .
@@ -3363,13 +3521,9 @@
               width: 80
             - id: label
               type: literal
+              link: iname      # 争点の名前があれば、そのページ（同じ名前の争点の判例）へのリンクにする（2026.12.14。以前は別の列「同じ名前の争点」）
               label: 争点
               width: 260
-            - id: iname
-              type: link
-              string: "同じ争点の判例"
-              label: 同じ名前の争点
-              width: 110
             - id: headnote
               type: literal
               label: 判示事項（最高裁）
@@ -3390,6 +3544,14 @@
             - id: otext
               type: literal
               label: 結論の文
+              width: 360
+            - id: reason
+              type: literal
+              label: 理由（結論の直前の文など）
+              width: 360
+            - id: norm
+              type: literal
+              label: 規範（解釈を述べた文）
               width: 360
             - id: tu
               type: link
@@ -3984,6 +4146,7 @@
         type: facet
 -   def: gadget
     name: Party
+    title: 当事者
     get:
         type: sparql
         src: |
@@ -4306,6 +4469,7 @@
     class: caselawo:CaseLawDocument
     sidebar:
         - facet_source
+        - facet_added_in
         - facet_topic
         - facet_topic_law
         - facet_topic_word
@@ -5775,3 +5939,122 @@
             - id: fact
               label: 事案キーワード
               width: 300
+
+# ---------------------------------------------------------------- データの更新（2026.11.22）
+#   hanrei の src/addeddate.py の addeddate.ttl。判例ごとの caselawp:addedIn（どの更新で入ったか）・caselawp:dateAdded（その日）、
+#   更新ごとの caselawo:DataUpdate（入った判例の数・詳細メタデータが変わった判例の数）。
+#   新しい判決を見張るには、絞り込んだコレクションを保存して、更新のあとに /collections/diff で差分を見る（kgraphnavi/watch.py）
+-   def: gadget
+    name: facet_added_in
+    get:
+        type: facet
+        name: added_in
+        label: データに入った更新
+        predicate: caselawp:addedIn
+        value_type: iri
+        label_predicate: rdfs:label
+        limit: 12
+    show:
+        type: facet
+-   def: page
+    name: DataUpdates
+    type: collection
+    class: caselawo:DataUpdate
+    tabs:
+        - label: 一覧
+          gadget:
+            - DataUpdateList
+-   def: gadget
+    name: DataUpdateList
+    title: データの更新（新しい順。最高裁判所のサイトから取り直して、判例を加えた・詳細メタデータを直した日）
+    get:
+        type: sparql
+        src: |
+            SELECT ?entity ?label ?date ?added ?modified WHERE {
+                $collection
+                ?entity rdfs:label ?label .
+                OPTIONAL { ?entity caselawp:updateDate ?date }
+                OPTIONAL { ?entity caselawp:addedCount ?added }
+                OPTIONAL { ?entity caselawp:modifiedCount ?modified }
+            } ORDER BY DESC(?date)
+    show:
+        type: htable
+        columns:
+            - id: label
+              label: 更新
+              link: entity
+              width: 260
+            - id: date
+              label: 日
+              width: 100
+            - id: added
+              label: 入った判例
+              width: 90
+              collection:
+                  class: caselawo:CaseLawDocument
+                  facet: added_in
+                  value: entity
+            - id: modified
+              label: 詳細メタデータが変わった判例
+              width: 160
+-   def: page
+    name: DataUpdate
+    type: http://ds.rois.ac.jp/caselaw/ontology/DataUpdate
+    gadget:
+        - DataUpdateInfo
+        - CaseLawAddedInThisUpdate
+-   def: gadget
+    name: DataUpdateInfo
+    title: データの更新
+    get:
+        type: sparql
+        src: |
+            SELECT ?label ?date ?added ?modified WHERE {
+                $uri rdfs:label ?label .
+                OPTIONAL { $uri caselawp:updateDate ?date }
+                OPTIONAL { $uri caselawp:addedCount ?added }
+                OPTIONAL { $uri caselawp:modifiedCount ?modified }
+            }
+    show:
+        type: vtable
+        columns:
+            - id: label
+              label: 更新
+            - id: date
+              label: 日
+            - id: added
+              label: 入った判例
+            - id: modified
+              label: 詳細メタデータが変わった判例
+-   def: gadget
+    name: CaseLawAddedInThisUpdate
+    title: この更新で入った判例（判決日の新しい順）
+    collection:
+        title: この更新で入った判決文書
+        var: doc
+        class: caselawo:CaseLawDocument
+        label: 判決文書をコレクションとして表示（絞り込んで保存すると、次の更新で差分を見られる）
+    get:
+        type: sparql
+        page_size: 50
+        src: |
+            SELECT ?doc ?label ?date ?court WHERE {
+            graph <http://ds.rois.ac.jp/caselaw/> {
+                ?doc caselawp:addedIn $uri ; rdfs:label ?label .
+                OPTIONAL { ?doc caselawp:id ?id . ?j a caselawo:Judgment ; caselawp:id ?id ; caselawp:judgmentdate ?date .
+                           OPTIONAL { ?t a caselawo:Trial ; caselawp:id ?id ; caselawp:court ?c .
+                                      OPTIONAL { ?c rdfs:label ?cl } BIND(COALESCE(?cl, STRAFTER(STR(?c), "/ontology/")) AS ?court) } }
+            }} ORDER BY DESC(?date)
+    show:
+        type: htable
+        columns:
+            - id: label
+              label: 判例（事件名）
+              link: doc
+              width: 360
+            - id: date
+              label: 判決日
+              width: 90
+            - id: court
+              label: 裁判所
+              width: 160

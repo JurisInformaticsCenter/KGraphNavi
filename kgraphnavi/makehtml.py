@@ -252,6 +252,8 @@ GRIDDATA22 = """
 """
 
 JSGRID_DEFAULT_HEIGHT = 450
+JSGRID_PAGE_SIZE = 20       # GRIDDATA22 の pageSize と同じにする
+FILTER_MIN_ROWS = 10        # 列の中の検索と件数を付ける表の、最少の行数（を超えたら付ける）
 JSGRID_PADDING = 50
 
 FIELDS = 'fields: [ {} ]'
@@ -475,13 +477,22 @@ def make_jsgrid(gridid, data, header, columns, height, paging=True, tree=None, i
             for name in header
         )
 
+    fit_max = None
     if not paging:
         # ページ送りしない表は、行数に合わせた高さにする
         jsgrid_height = "auto"
+    elif len(data) <= JSGRID_PAGE_SIZE:
+        # 1ページに収まる表は、行数に合わせて縮める（空白の多いガジェットを無くす。2026.11.26）。
+        # 長い値の行で伸びすぎないよう、指定の高さ（無ければ既定）を上限にして、超えたら表の中をスクロールする。
+        # 横の表は列の中の検索（interactive）が付くが、行が少ないので縮めてよい（絞り込むと低くなる）
+        jsgrid_height = "auto"
+        fit_max = (height or JSGRID_DEFAULT_HEIGHT + JSGRID_PADDING) - JSGRID_PADDING
     elif height:
         jsgrid_height = f"{height - JSGRID_PADDING}px"
     else:
         jsgrid_height = f"{JSGRID_DEFAULT_HEIGHT}px"
+    fit_js = (f'$("#{gridid} .jsgrid-grid-body").css({{"max-height": "{fit_max}px", "overflow-y": "auto"}});'
+              if fit_max else "")
 
     if interactive and not tree_column:
         # 列の中の検索: データは controller.loadData で返す（data は使わない）
@@ -500,7 +511,7 @@ def make_jsgrid(gridid, data, header, columns, height, paging=True, tree=None, i
 $("#{gridid}").jsGrid({{
 """
         + grid_options
-        + f'onRefreshed: function() {{ kgAddResizers("{gridid}"); }},\n'
+        + f'onRefreshed: function() {{ kgAddResizers("{gridid}"); {fit_js} }},\n'
         + (f'sorting: false,\ndata: kgTreeInit("{gridid}", datalist, {"true" if tree.get("collapsed") else "false"}),\n'
            if tree_column else "")
         + f'height: "{jsgrid_height}",\n'
@@ -533,7 +544,8 @@ def make_table(data, header=None, columns=None, height=None, paging=True, tree=N
         header = list(data[0].keys())
     gridid = f"jsGrid_{uuid.uuid4().hex[:8]}"
     # 列の中の検索と件数は、表の中でページ送りする表だけ（KGraphNavi 側でページ送りする表は、そのページの行しか持たないので付けない）
-    interactive = bool(paging)
+    # 行が少ない表（FILTER_MIN_ROWS 行以下）には付けない（2〜3行の表に検索欄は要らない。2026.11.26）
+    interactive = bool(paging) and len(data) > FILTER_MIN_ROWS
     js = make_jsgrid(
         gridid,
         data,

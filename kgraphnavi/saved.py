@@ -13,7 +13,12 @@
 ##
 ##  ファイル: <保存先>/<名前>.json
 ##      {"name": 名前, "created": 作成日時, "source": 元のページのURL, "class": 要素のクラス（無ければ null）,
-##       "count": 要素の数, "uris": [URI, ...], "merged_from": [名前, ...]（まとめたもの）, "operation": union|intersect|minus}
+##       "count": 要素の数, "uris": [URI, ...], "merged_from": [名前, ...]（まとめたもの）, "operation": union|intersect|minus,
+##       "checked": 差分を確かめて置き換えた日時, "first_created": 最初に保存した日時,
+##       "history": [{"date", "count", "added", "removed"}, ...]（確かめるたびの増減。2026.11.22）}
+##
+##  元のページ（source）が /collection・/search のものは、条件を問い直して、保存したときとの差分（新しく入った・外れた）を出せる
+##  （kgraphnavi/watch.py。/collections/diff・/collections/feed）
 """
 
 import json
@@ -105,6 +110,19 @@ class SavedCollectionStore:
             json.dump(data, f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
         return data
+
+    def refresh(self, name, uris, *, added=0, removed=0, keep_history=30):
+        """条件を問い直した今の要素で置き換える（差分を確かめた印）。最初に保存した日時・元のページ・クラスは残し、
+        確かめた日時（checked）と、そのときの増減の履歴（history）を足す（2026.11.22）"""
+        data = self.get(name)
+        now = datetime.datetime.now().isoformat(timespec="seconds")
+        history = list(data.get("history") or [])
+        history.append({"date": now, "count": len(uris), "added": int(added), "removed": int(removed)})
+        extra = {k: v for k, v in data.items()
+                 if k not in ("name", "created", "source", "class", "count", "uris", "checked", "history")}
+        extra.update({"checked": now, "history": history[-keep_history:], "first_created": data.get("first_created") or data.get("created")})
+        saved = self.save(name, uris, source=data.get("source"), class_uri=data.get("class"), extra=extra, overwrite=True)
+        return saved
 
     def delete(self, name):
         path = self._path(name)

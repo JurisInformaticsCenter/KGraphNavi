@@ -1387,3 +1387,25 @@ a.kg-variant:hover {
     text-decoration: none;
 }
 .kg-crumb-parent:hover { text-decoration: underline; }
+
+/* 保存した条件の差分（/collections/diff。kgraphnavi/watch.py。2026.11.22） */
+.watch-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 10px 0 14px; }
+.watch-facts dt { color: #64748b; }
+.watch-facts dd { margin: 0; word-break: break-all; }
+.watch-head { font-size: 16px; margin: 16px 0 6px; color: #1f3b63; }
+.watch-note { color: #64748b; font-size: 13px; margin: 2px 0 6px; }
+.watch-table { border-collapse: collapse; font-size: 14px; }
+.watch-table th, .watch-table td { border-bottom: 1px solid #e2e8f0; padding: 3px 10px; text-align: left; }
+.watch-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.watch-new { display: inline-block; font-size: 11px; color: #fff; background: #D55E00; border-radius: 3px; padding: 0 5px; margin-left: 4px; }
+.watch-more { color: #64748b; font-size: 13px; }
+.watch-actions { margin-top: 18px; }
+.watch-actions button { padding: 4px 12px; border: 1px solid #0072B2; border-radius: 4px; background: #fff; color: #0072B2; }
+
+/* 見出しの下の説明（ガジェットの note。2026.11.26） */
+.gadget-note {
+  margin: 2px 8px 8px;
+  color: #555;
+  font-size: 13px;
+  line-height: 1.5;
+}

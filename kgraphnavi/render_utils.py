@@ -287,12 +287,13 @@ def get_record_cells(record, columns=None):
 # Table rendering
 # --------------------------------------------------
 
-def show_vertical_table(pairs, columns=None, height=None, attribute_width=None, value_width=None,):
+def show_vertical_table(pairs, columns=None, height=None, attribute_width=None, value_width=None, skip_empty=False):
     """SPARQL結果の1レコードを縦型テーブルとして表示する。
     pairsはSPARQL結果のレコード(dict)のリスト。
     columnsは表示する属性と表示形式を指定する。
     attribute_width: 属性列の幅。
     value_width: 属性値列の幅。
+    skip_empty: 値の無い行（空の値）を出さない（2026.11.26）
     """
 
     if not pairs:
@@ -307,6 +308,8 @@ def show_vertical_table(pairs, columns=None, height=None, attribute_width=None, 
         key = column["id"]
         cell = cells.get(key)
         if cell is None:
+            continue
+        if skip_empty and not str(cell.get("value") if isinstance(cell, dict) else cell or "").strip():
             continue
         data.append({
             "attribute": {

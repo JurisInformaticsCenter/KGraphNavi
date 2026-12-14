@@ -17,6 +17,7 @@
 ## '-l', '--label', ラベルを表現するpredicateを指定する。デフォルトはrdfs:label
 """
 import os
+import sys
 import re
 from urllib.parse import urlencode
 from html import escape as html_escape
@@ -242,7 +243,7 @@ class GadgetNotFound(Exception):
 class Gadget:
     """Gadget"""
     __slots__ = ("extract_method", "show_method", "height", "sparql_client", "title", "collection_config", "compare_config",
-                 "variants", "focus")
+                 "variants", "focus", "hide_empty", "note")
     EXTRACTORS = {
         "sparql": "extract_sparql",
         "facet": "extract_facet",
@@ -259,7 +260,8 @@ class Gadget:
     def __repr__(self):
         return f'Config(extract={self.extract_method!r}, show={self.show_method!r})'
 
-    def __init__(self, config_get, config_show, height, title=None, collection=None, compare=None, variants=None, focus=None):
+    def __init__(self, config_get, config_show, height, title=None, collection=None, compare=None, variants=None, focus=None,
+                 hide_empty=False, note=None):
         """Gadgetの生成。get内容の辞書と、show内容の辞書、gadgetの高さ、見出しを受け取る
 
         collection: 一覧の列（var）の値をコレクションとして表示するボタンの設定
@@ -279,6 +281,10 @@ class Gadget:
         # 問い合わせる前に、表示中のリソースから別のリソースへ移る SPARQL のパターン（$uri → ?new。2026.11.5）。
         # 例: 法令の語のページで、同じラベルの判例のタームについてのガジェットを出す
         self.focus = focus
+        # 該当するデータが無いとき、見出しも出さない（判例のページの判例変更・量刑など、多くの判例で空のもの。2026.11.26）
+        self.hide_empty = bool(hide_empty)
+        # 見出しの下に小さく出す説明（長い見出しの説明を分ける。2026.11.26）
+        self.note = note
 
     def with_variant(self, gadget_name, params):
         """variants があれば、URL（v.<ガジェット名>）で選んだもの（既定は最初）の get / show を重ねたガジェットと、
@@ -290,7 +296,8 @@ class Gadget:
         current = next((v for v in self.variants if v["name"] == chosen), self.variants[0])
         gadget = Gadget({**self.extract_method, **(current.get("get") or {})},
                         {**self.show_method, **(current.get("show") or {})},
-                        self.height, self.title, self.collection_config, self.compare_config)
+                        self.height, self.title, self.collection_config, self.compare_config,
+                        hide_empty=self.hide_empty, note=self.note)
         gadget.sparql_client = self.sparql_client
         links = []
         for variant in self.variants:
@@ -671,6 +678,7 @@ class Gadget:
             if show_type == "vtable":
                 kwargs["attribute_width"] = self.show_method.get("attribute_width")
                 kwargs["value_width"] = self.show_method.get("value_width")
+                kwargs["skip_empty"] = bool(self.show_method.get("skip_empty"))
             else:
                 kwargs["group_by"] = self.show_method.get("group_by")
                 # 親子の階層で表示する（2026.10.18）
@@ -1019,7 +1027,7 @@ RETRIEVE_FORM = '<form action="/search" method="GET"><div class="search_wrap"><i
 
 class Application:
     """Application"""
-    __slots__ = ("pages", "gadgetset", "title", "describe", "query_samples", "resource_samples", "collection_samples", "priority_list", "focus", "navi", "sparql_client", "data_dir", "data_dirs", "static_dirs", "max_rows", "prefixes", "class_page_cache", "text_search", "text_search_cache", "label_predicate", "saved_store", "saved_max", "topic_config", "compare_views", "sample_sections", "explore_config", "label_lang", "textlinker", "search_label_predicate")
+    __slots__ = ("pages", "gadgetset", "title", "describe", "query_samples", "resource_samples", "collection_samples", "priority_list", "focus", "navi", "sparql_client", "data_dir", "data_dirs", "static_dirs", "max_rows", "prefixes", "class_page_cache", "text_search", "text_search_cache", "label_predicate", "saved_store", "saved_max", "topic_config", "compare_views", "sample_sections", "explore_config", "label_lang", "textlinker", "search_label_predicate", "date_added_predicate")
     def __repr__(self):
         return f'Application={self.pages!r}, {self.gadgetset}'
 
@@ -1052,6 +1060,7 @@ class Application:
         # ラベルの predicate（検索語の条件に使う）
         self.label_predicate = "rdfs:label"
         self.search_label_predicate = None   # 検索で見るラベル（設定 search_label。無ければ label。2026.11.11）
+        self.date_added_predicate = None     # 要素がデータに入った日（設定 date_added。2026.11.22）
         self.label_lang = None    # 表示に使うラベルの言語（設定 label_lang。パンくずの名前などで優先する）
         # 名前を付けて保存したコレクション（設定 saved_collections_dir・saved_collection_max。2026.10.19）
         self.saved_store = None
@@ -1129,6 +1138,8 @@ class Application:
         if path:
             uri = move_focus(uri, path, self.sparql_client)
             if uri is None:
+                if getattr(gadget, "hide_empty", False):
+                    return ""
                 return f"""
         <section class="gadget">
         <h2 class="gadget-title">{gadget_name}</h2>
@@ -1138,6 +1149,8 @@ class Application:
         if uri and getattr(gadget, "focus", None):
             uri = focus_uri(uri, gadget.focus, self.sparql_client)
             if uri is None:
+                if getattr(gadget, "hide_empty", False):
+                    return ""
                 return f"""
         <section class="gadget">
         <h2 class="gadget-title">{html_escape(self.gadget_title(gadget_name, gadget))}</h2>
@@ -1166,6 +1179,8 @@ class Application:
         <details class="gadget-error-detail"><summary>詳しい情報</summary><pre>{html_escape(e.detail or '')}</pre></details>
         </section>
         """
+        if getattr(gadget, "hide_empty", False) and collection is None and not content:
+            return ""
         logger.debug(
             "gadget extract: type=%s rows=%d",
             type(content).__name__,
@@ -1228,10 +1243,12 @@ class Application:
                 f'<a class="gadget-action" href="/compare?{html_escape(urlencode(query))}">'
                 f'{html_escape(compare_conf.get("label") or "並べて比べる")}</a>'
             )
+        note = getattr(gadget, "note", None)
+        note_html = f'<p class="gadget-note">{html_escape(str(note))}</p>' if note else ""
         return f"""
         <section class="gadget">
         <h2 class="gadget-title">{html_escape(title)}{action}</h2>
-        {gadget_body}
+        {note_html}{gadget_body}
         </section>
         """
 
@@ -1835,6 +1852,7 @@ def setconfig(config, base_dir=None):
         "rdfstore",
         "label",
         "search_label",  # 検索で見るラベル（例 rdfs:label|skos:altLabel。2026.11.11）
+        "date_added",    # 要素がデータに入った日の predicate（保存したコレクションの差分で、新しく入った要素を見分ける。2026.11.22）
         "sample",
         "priority",
         "title",
@@ -1877,6 +1895,8 @@ def setconfig(config, base_dir=None):
         "show",
         "variants",   # 画面で切り替える問い合わせ・表示 [{name, label, get, show}]（2026.10.28）
         "focus",      # 問い合わせる前に $uri から移る先（?new）を求める SPARQL のパターン（2026.11.5）
+        "hide_empty", # true なら、該当するデータが無いときガジェットを出さない（見出しも。2026.11.26）
+        "note",       # 見出しの下に小さく出す説明（2026.11.26）
     }
     
     configs = load_imports(config)
@@ -1899,6 +1919,7 @@ def setconfig(config, base_dir=None):
     textlink = None
     label_predicate = None
     search_label_predicate = None
+    date_added_predicate = None
     prefixes = {}
     query_samples = []
     sample_sections = []
@@ -1923,6 +1944,8 @@ def setconfig(config, base_dir=None):
                 label_predicate = config["label"]
             if "search_label" in config:
                 search_label_predicate = config["search_label"]
+            if "date_added" in config:
+                date_added_predicate = config["date_added"]
             if "sample" in config:
                 sample = config["sample"] or {}
                 resource_samples = [
@@ -2077,6 +2100,8 @@ def setconfig(config, base_dir=None):
                 compare=gadget_compare,
                 variants=variants,
                 focus=config.get("focus"),
+                hide_empty=config.get("hide_empty", False),
+                note=config.get("note"),
             )
         else: # 未知のdef
             raise ConfigError(f"未知のdef: {deftype!r}(page または gadget を指定してください)")
@@ -2123,6 +2148,7 @@ def setconfig(config, base_dir=None):
         "rdfstore": rdfstore,
         "labelpredicate": label_predicate,
         "searchlabelpredicate": search_label_predicate,
+        "dateaddedpredicate": date_added_predicate,
         "label_lang": label_lang,
         "sparql_endpoint": sparql_endpoint,
         "prefixes": prefixes,
@@ -2238,6 +2264,7 @@ def build_application(
     application.text_search = cfg.get("text_search", "auto")
     application.label_predicate = label_predicate
     application.search_label_predicate = cfg.get("searchlabelpredicate")
+    application.date_added_predicate = cfg.get("dateaddedpredicate")
     application.label_lang = cfg.get("label_lang")
     application.prefixes = {**STANDARD_PREFIXES, **(cfg["prefixes"] or {})}
     application.topic_config = cfg.get("topic")
@@ -2301,6 +2328,8 @@ def main(argv=None):
     parser.add_argument("--host", default="127.0.0.1", help="待ち受けるホスト（既定 127.0.0.1）")
     parser.add_argument("--port", type=int, default=8000, help="待ち受けるポート（既定 8000）")
     parser.add_argument("--dev", action="store_true", help="開発モード（Flaskのデバッガと自動再読み込みを有効にする）")
+    parser.add_argument("--check-saved", action="store_true",
+                        help="保存したコレクションすべての条件を問い直し、差分の件数を表示して終わる（データの更新のあとに。2026.11.22）")
     parser.add_argument(
         "-d", "--debug",
         default="WARNING",
@@ -2320,7 +2349,31 @@ def main(argv=None):
         local_path=args.local,
     )
     app = create_app(application)
+    if args.check_saved:
+        sys.exit(check_saved(app, application))
     app.run(host=args.host, port=args.port, debug=args.dev)
+
+
+def check_saved(app, application):
+    """保存したコレクションの差分の件数を表示する（kgraphnavi/watch.py）。終了コード"""
+    from .views import source_uris
+    from .watch import check_all
+    if application.saved_store is None:
+        print("保存したコレクションのフォルダ（saved_collections_dir）がありません")
+        return 1
+    with app.test_request_context("/collections"):
+        rows = check_all(application, lambda source: source_uris(application, source)[0])
+    if not rows:
+        print("保存したコレクションはありません")
+        return 0
+    print(f"{'名前':30s} {'保存':>7s} {'今':>7s} {'新しく入った':>8s} {'外れた':>6s}")
+    for name, saved, current, added, removed, problem in rows:
+        if current is None:
+            print(f"{name:30s} {saved:7,d}       -        -      -  （{problem}）")
+        else:
+            print(f"{name:30s} {saved:7,d} {current:7,d} {added:8,d} {removed:6,d}")
+    print("差分の画面: /collections/diff?name=<名前>、フィード: /collections/feed?name=<名前>")
+    return 0
 
 if __name__ == '__main__':
     main()
