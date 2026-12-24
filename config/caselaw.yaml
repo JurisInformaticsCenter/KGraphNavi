@@ -391,6 +391,7 @@
                       ?n a caselawo:CaseLawDocument ; caselawp:id ?id . OPTIONAL { ?n caselawp:year ?year }
                   } ORDER BY DESC(?year)
 -   prefixes:
+        caselaw: "http://ds.rois.ac.jp/caselaw/resource/"
         caselawo: "http://ds.rois.ac.jp/caselaw/ontology/"
         caselawp: "http://ds.rois.ac.jp/caselaw/property/"
         dcterms: "http://purl.org/dc/terms/"
